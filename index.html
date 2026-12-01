@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wayfare – AI Travel Planner</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#12263a;--paper:#f2f6f8;--lagoon:#1d7a8c;--sun:#f2b134;--line:#d3dde3;--card:#fff}
+*{box-sizing:border-box}
+body{margin:0;font-family:'Source Sans 3',system-ui,sans-serif;background:var(--paper);color:var(--ink);line-height:1.55}
+h1,h2,h3{font-family:'Bricolage Grotesque',sans-serif;margin:0 0 .4em;line-height:1.15}
+header{background:var(--ink);color:#fff;padding:14px 24px;display:flex;justify-content:space-between;align-items:center}
+header h1{font-size:1.4rem;margin:0}
+main{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-bottom:20px}
+label{display:block;font-weight:600;margin:12px 0 4px}
+input,select{width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;font:inherit}
+input:focus,select:focus,button:focus-visible{outline:3px solid var(--sun);outline-offset:1px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+button{font:inherit;font-weight:600;border:0;border-radius:6px;padding:10px 18px;cursor:pointer;background:var(--lagoon);color:#fff;margin-top:16px}
+button.ghost{background:transparent;color:var(--lagoon);border:1px solid var(--lagoon);margin:0}
+button.sun{background:var(--sun);color:var(--ink)}
+.err{color:#b3261e;margin-top:10px;min-height:1.2em}
+.day{border-left:4px solid var(--sun);padding-left:14px;margin:18px 0}
+.act{padding:8px 0;border-bottom:1px dashed var(--line)}
+.act b{color:var(--lagoon)}
+.meta{color:#4d6272;font-size:.95rem}
+.trip{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.hidden{display:none}
+@media(max-width:560px){.row{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:no-preference){.spin{animation:p 1s infinite alternate}@keyframes p{to{opacity:.4}}}
+</style>
+</head>
+<body>
+<header><h1>Wayfare</h1><button id="logout" class="ghost hidden" style="color:#fff;border-color:#fff">Log out</button></header>
+<main>
+  <section id="authView" class="panel">
+    <h2>Plan your next trip</h2>
+    <p class="meta">Log in or create an account to generate and save itineraries.</p>
+    <label for="email">Email</label><input id="email" type="email" autocomplete="email">
+    <label for="password">Password</label><input id="password" type="password" autocomplete="current-password">
+    <button id="loginBtn">Log in</button> <button id="registerBtn" class="ghost">Create account</button>
+    <div id="authErr" class="err" role="alert"></div>
+  </section>
+
+  <div id="appView" class="hidden">
+    <section class="panel">
+      <h2>New itinerary</h2>
+      <label for="dest">Destination</label><input id="dest" placeholder="e.g. Goa, Jaipur, Bali">
+      <div class="row">
+        <div><label for="days">Days</label><input id="days" type="number" min="1" max="14" value="3"></div>
+        <div><label for="budget">Total budget</label><input id="budget" placeholder="e.g. INR 20000"></div>
+      </div>
+      <label for="interests">Interests</label><input id="interests" placeholder="beaches, street food, history">
+      <button id="planBtn" class="sun">Generate plan</button>
+      <div id="planErr" class="err" role="alert"></div>
+    </section>
+    <section id="result" class="panel hidden"></section>
+    <section class="panel"><h2>Saved trips</h2><div id="trips"><p class="meta">No trips yet. Generate one above.</p></div></section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let token = localStorage.getItem('token');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function api(url, method = 'GET', body) {
+  const res = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+    body: body && JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) { if (res.status === 401 && token) logout(); throw new Error(data.error || 'Something went wrong.'); }
+  return data;
+}
+
+function show() {
+  const loggedIn = !!token;
+  $('authView').classList.toggle('hidden', loggedIn);
+  $('appView').classList.toggle('hidden', !loggedIn);
+  $('logout').classList.toggle('hidden', !loggedIn);
+  if (loggedIn) loadTrips();
+}
+function logout() { token = null; localStorage.removeItem('token'); show(); }
+$('logout').onclick = logout;
+
+async function authenticate(path) {
+  $('authErr').textContent = '';
+  try {
+    const d = await api('/api/' + path, 'POST', { email: $('email').value, password: $('password').value });
+    token = d.token; localStorage.setItem('token', token); show();
+  } catch (e) { $('authErr').textContent = e.message; }
+}
+$('loginBtn').onclick = () => authenticate('login');
+$('registerBtn').onclick = () => authenticate('register');
+
+function render(trip) {
+  const p = trip.plan;
+  return `<h2>${esc(trip.destination)} · ${esc(trip.days)} days</h2>
+  <p>${esc(p.summary)}</p><p class="meta">Estimated total: <b>${esc(p.estimated_total)}</b> (budget ${esc(trip.budget)})</p>
+  ${(p.days || []).map(d => `<div class="day"><h3>Day ${esc(d.day)}: ${esc(d.title)}</h3>
+    ${(d.activities || []).map(a => `<div class="act"><b>${esc(a.time)}</b> ${esc(a.name)} <span class="meta">(${esc(a.cost)})</span><br><span class="meta">${esc(a.details)}</span></div>`).join('')}</div>`).join('')}
+  <h3>Tips</h3><ul>${(p.tips || []).map(t => `<li>${esc(t)}</li>`).join('')}</ul>`;
+}
+
+function showResult(trip) {
+  $('result').innerHTML = render(trip);
+  $('result').classList.remove('hidden');
+  $('result').scrollIntoView({ behavior: 'smooth' });
+}
+
+$('planBtn').onclick = async () => {
+  $('planErr').textContent = '';
+  $('planBtn').disabled = true; $('planBtn').textContent = 'Planning…';
+  try {
+    const trip = await api('/api/plan', 'POST', {
+      destination: $('dest').value.trim(), days: +$('days').value,
+      budget: $('budget').value.trim(), interests: $('interests').value.trim()
+    });
+    showResult(trip); loadTrips();
+  } catch (e) { $('planErr').textContent = e.message; }
+  $('planBtn').disabled = false; $('planBtn').textContent = 'Generate plan';
+};
+
+let saved = [];
+async function loadTrips() {
+  try {
+    saved = await api('/api/trips');
+    $('trips').innerHTML = saved.length ? saved.map(t => `<div class="trip">
+      <div><b>${esc(t.destination)}</b> <span class="meta">${esc(t.days)} days · ${esc(t.budget)}</span></div>
+      <div><button class="ghost" data-open="${t.id}">View</button> <button class="ghost" data-del="${t.id}">Delete</button></div></div>`).join('')
+      : '<p class="meta">No trips yet. Generate one above.</p>';
+  } catch {}
+}
+$('trips').onclick = async e => {
+  const open = e.target.dataset.open, del = e.target.dataset.del;
+  if (open) showResult(saved.find(t => t.id == open));
+  if (del) { await api('/api/trips/' + del, 'DELETE'); loadTrips(); }
+};
+show();
+</script>
+</body>
+</html>
